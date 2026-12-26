@@ -1041,6 +1041,67 @@
       filter: drop-shadow(0 0 4px rgba(68, 0, 255, 0.9));
       transform: scale(1.1);
     }
+
+    /* ===== ЛЕНИВАЯ GIF-КАРТОЧКА (панель) ===== */
+.panel-gif-item .gif-container {
+    position: relative;
+    width: 100%;
+    height: 80px;
+    border-radius: 6px;
+    border: 1px solid rgba(67, 97, 238, 0.2);
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.panel-gif-item .gif-container .gif-poster {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: opacity 0.15s ease, transform 0.2s ease;
+}
+
+.panel-gif-item .gif-container .gif-animated {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+    will-change: opacity;
+}
+
+/* При наведении на карточку — показываем GIF */
+.panel-gif-item:hover .gif-animated.loaded {
+    opacity: 1;
+}
+
+.panel-gif-item:hover .gif-poster {
+    opacity: 0;
+}
+
+.panel-gif-item .gif-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #666;
+    font-size: 20px;
+    background: rgba(0, 0, 0, 0.25);
+    user-select: none;
+}
+
+/* Отключаем старые правила для img, чтобы не конфликтовали */
+.panel-gif-item > img {
+    display: none;
+}
+
   </style>
 </head>
 
@@ -1134,64 +1195,8 @@
     let cancelSelectionBtn = null;     // Для хранения кнопки "Отмена"
 
 
-    // Добавляем генерацию звезд и линий
-    function createStars() {
-      const starsContainer = document.getElementById('stars');
-      const starsCount = 150;
-
-      for (let i = 0; i < starsCount; i++) {
-        const star = document.createElement('div');
-        star.className = 'star';
-
-        const size = Math.random() * 2;
-        const x = Math.random() * 100;
-        const y = Math.random() * 100;
-        const duration = 2 + Math.random() * 3 + 's';
-        const delay = Math.random() * 5 + 's';
-
-        star.style.width = `${size}px`;
-        star.style.height = `${size}px`;
-        star.style.left = `${x}%`;
-        star.style.top = `${y}%`;
-        star.style.setProperty('--duration', duration);
-        star.style.animationDelay = delay;
-
-        starsContainer.appendChild(star);
-      }
-    }
-
-    function createGlowingLines() {
-      const background = document.querySelector('.space-background');
-      const linesCount = 10;
-
-      for (let i = 0; i < linesCount; i++) {
-        const line = document.createElement('div');
-        line.className = 'glowing-line';
-
-        const width = 50 + Math.random() * 150;
-        const height = 1 + Math.random();
-        const x = Math.random() * 100;
-        const y = Math.random() * 100;
-        const angle = -30 + Math.random() * 60;
-        const duration = 10 + Math.random() * 20 + 's';
-        const delay = Math.random() * 15 + 's';
-
-        line.style.width = `${width}px`;
-        line.style.height = `${height}px`;
-        line.style.left = `${x}%`;
-        line.style.top = `${y}%`;
-        line.style.transform = `rotate(${angle}deg)`;
-        line.style.animationDuration = duration;
-        line.style.animationDelay = delay;
-
-        background.appendChild(line);
-      }
-    }
-
     // Инициализация при загрузке
     window.onload = function () {
-      createStars();
-      createGlowingLines();
 
       // Остальной код инициализации панели...
       const { ipcRenderer } = require('electron');
@@ -1200,8 +1205,6 @@
       let itemsData = {};
       let currentCategory = null;
       let dragStartIndex = null;
-
-      // ... (остальной JavaScript код панели остается без изменений)
     };
 
     // Остальной JavaScript код панели остается без изменений
@@ -1211,6 +1214,105 @@
     let itemsData = {};
     let currentCategory = null;
     let dragStartIndex = null;
+
+// =========================================================================
+// ЛЕНИВАЯ ЗАГРУЗКА GIF (панель)
+// =========================================================================
+
+const MAX_ACTIVE_ANIMATIONS = 3;
+const activeAnimations = new Set();
+
+const gifPathCache = new Map();
+const posterPathCache = new Map();
+
+async function resolveGifPaths(gifId) {
+    const key = String(gifId);
+    if (gifPathCache.has(key) && posterPathCache.has(key)) {
+        return {
+            gifPath: gifPathCache.get(key),
+            posterPath: posterPathCache.get(key)
+        };
+    }
+    const [gifPath, posterPath] = await Promise.all([
+        ipcRenderer.invoke('get-gif-path', key),
+        ipcRenderer.invoke('get-poster-path', key)
+    ]);
+    gifPathCache.set(key, gifPath);
+    posterPathCache.set(key, posterPath);
+    return { gifPath, posterPath };
+}
+
+async function hydrateGifContainer(container, gifId, altText) {
+    if (container.dataset.hydrated === 'true') return;
+    container.dataset.hydrated = 'true';
+
+    const { gifPath, posterPath } = await resolveGifPaths(gifId);
+
+    if (!gifPath) {
+        container.innerHTML = '<div class="gif-placeholder">⚠️</div>';
+        return;
+    }
+
+    let poster = posterPath;
+    if (!poster) {
+        await ipcRenderer.invoke('generate-poster', gifId);
+        poster = await ipcRenderer.invoke('get-poster-path', gifId);
+        posterPathCache.set(String(gifId), poster);
+    }
+
+    container.innerHTML = '';
+
+    const posterImg = document.createElement('img');
+    posterImg.className = 'gif-poster';
+    posterImg.alt = altText || 'GIF preview';
+    posterImg.loading = 'lazy';
+    posterImg.decoding = 'async';
+    posterImg.src = poster || gifPath;
+    container.appendChild(posterImg);
+
+    const animatedImg = document.createElement('img');
+    animatedImg.className = 'gif-animated';
+    animatedImg.alt = altText || 'GIF';
+    animatedImg.decoding = 'async';
+    animatedImg.dataset.src = gifPath;
+    container.appendChild(animatedImg);
+
+    const card = container.closest('.panel-gif-item') || container;
+
+    const onEnter = () => {
+        if (animatedImg.dataset.loaded === 'true') return;
+        if (activeAnimations.size >= MAX_ACTIVE_ANIMATIONS) return;
+        animatedImg.src = animatedImg.dataset.src;
+        animatedImg.dataset.loaded = 'true';
+        animatedImg.classList.add('loaded');
+        activeAnimations.add(animatedImg);
+    };
+
+    const onLeave = () => {
+        activeAnimations.delete(animatedImg);
+    };
+
+    card.addEventListener('mouseenter', onEnter, { passive: true });
+    card.addEventListener('mouseleave', onLeave, { passive: true });
+    card.addEventListener('touchstart', onEnter, { passive: true });
+}
+
+const gifHydrationObserver = new IntersectionObserver(
+    (entries) => {
+        entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+                const container = entry.target;
+                hydrateGifContainer(container, container.dataset.gifId, container.dataset.alt || '');
+                gifHydrationObserver.unobserve(container);
+            }
+        });
+    },
+    { rootMargin: '200px 0px', threshold: 0.01 }
+);
+
+function registerLazyGif(container) {
+    gifHydrationObserver.observe(container);
+}
 
     // Загрузка данных при старте
     (async function init() {
@@ -1330,36 +1432,44 @@
     }
 
     async function renderItems() {
-      const grid = document.getElementById('panelItemsGrid');
-      grid.innerHTML = '';
-      if (!currentCategory) return;
-      const items = itemsData[currentCategory] || [];
+        const grid = document.getElementById('panelItemsGrid');
+        grid.innerHTML = '';
+        if (!currentCategory) return;
+        const items = itemsData[currentCategory] || [];
 
-      for (const [index, item] of items.entries()) {
-        const gifPath = await ipcRenderer.invoke('get-gif-path', item.gifId);
-        const div = document.createElement('div');
-        div.className = 'panel-gif-item';
-        div.dataset.index = index;
-        div.dataset.id = item.id;
+        for (const [index, item] of items.entries()) {
+            const div = document.createElement('div');
+            div.className = 'panel-gif-item';
+            div.dataset.index = index;
+            div.dataset.id = item.id;
 
-        div.onclick = () => handleGifClick(item, div);
+            div.onclick = () => handleGifClick(item, div);
 
-        // Добавляем обработчики drag-and-drop
-        div.draggable = true;
-        div.addEventListener('dragstart', handleGifDragStart);
-        div.addEventListener('dragover', handleGifDragOver);
-        div.addEventListener('drop', handleGifDrop);
-        div.addEventListener('dragend', handleGifDragEnd);
+            // Добавляем обработчики drag-and-drop
+            div.draggable = true;
+            div.addEventListener('dragstart', handleGifDragStart);
+            div.addEventListener('dragover', handleGifDragOver);
+            div.addEventListener('drop', handleGifDrop);
+            div.addEventListener('dragend', handleGifDragEnd);
 
-        const img = document.createElement('img');
-        img.src = gifPath || '';
-        const code = document.createElement('div');
-        code.className = 'panel-gif-code';
-        code.textContent = item.code;
-        div.appendChild(img);
-        div.appendChild(code);
-        grid.appendChild(div);
-      }
+            // Контейнер для ленивой GIF
+            const gifContainer = document.createElement('div');
+            gifContainer.className = 'gif-container';
+            gifContainer.dataset.gifId = item.gifId;
+            gifContainer.dataset.alt = item.code;
+            gifContainer.innerHTML = '<div class="gif-placeholder">🎞️</div>';
+            div.appendChild(gifContainer);
+
+            // Регистрируем ленивую загрузку
+            registerLazyGif(gifContainer);
+
+            const code = document.createElement('div');
+            code.className = 'panel-gif-code';
+            code.textContent = item.code;
+
+            div.appendChild(code);
+            grid.appendChild(div);
+        }
     }
 
     // Добавьте новые функции для обработки перетаскивания GIF

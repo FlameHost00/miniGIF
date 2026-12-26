@@ -1,6 +1,10 @@
 {
   "name": "minigif",
+<<<<<<< HEAD
   "version": "2.6.0",
+=======
+  "version": "2.7.0",
+>>>>>>> 7ecf7ad (v2.7.0: Оптимизация роботы приложения)
   "description": "miniGIF MiniNika^-^",
   "main": "main.js",
   "scripts": {
@@ -17,7 +21,8 @@
     "axios": "^1.6.2",
     "electron-store": "^10.1.0",
     "electron-updater": "^6.6.2",
-    "extract-zip": "^2.0.1"
+    "extract-zip": "^2.0.1",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "electron": "^37.2.4",
@@ -35,9 +40,9 @@
       "dataManager.js",
       "notifications.js",
       "gifUpdater.js",
-      "contentUpdater.js", 
-      "generateContent.js",    
-      "migrateToSystem.js",    
+      "contentUpdater.js",
+      "generateContent.js",
+      "migrateToSystem.js",
       "Gifpage.html",
       "GifPanel.html",
       "build/**/*"

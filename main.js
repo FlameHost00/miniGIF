@@ -846,6 +846,16 @@ ipcMain.handle('save-shortcuts', async (event, shortcuts) => {
 });
 // ===== КОНЕЦ ФУНКЦИЙ ДЛЯ ШОРТКАТОВ =====
 
+ipcMain.handle('get-poster-path', (event, gifId) => {
+    const dataManager = require('./dataManager');
+    const posterPath = dataManager.getPosterPath(gifId);
+    return fs.existsSync(posterPath) ? posterPath : null;
+});
+
+ipcMain.handle('generate-poster', async (event, gifId) => {
+    return await dataManager.generatePoster(gifId);
+});
+
 // ===== АВТООБНОВЛЕНИЕ =====
 ipcMain.on('check-for-updates', () => {
     autoUpdater.autoDownload = false;

@@ -1,10 +1,14 @@
 const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const sharp = require('sharp');
+
 
 const DATA_FILE = path.join(app.getPath('userData'), 'gif_data.json');
 const BACKUP_DIR = path.join(app.getPath('userData'), 'backups');
 const GIFS_DIR = path.join(app.getPath('userData'), 'gifs');
+const POSTERS_DIR = path.join(app.getPath('userData'), 'posters');
+
 
 // Константы системной категории
 const SYSTEM_CATEGORY_ID = 'system_gifs';
@@ -13,6 +17,33 @@ const SYSTEM_CATEGORY_NAME = '📦 Системные GIF';
 // Создаем необходимые директории
 if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
 if (!fs.existsSync(GIFS_DIR)) fs.mkdirSync(GIFS_DIR, { recursive: true });
+if (!fs.existsSync(POSTERS_DIR)) fs.mkdirSync(POSTERS_DIR, { recursive: true });
+
+function getPosterPath(gifId) {
+    return path.join(POSTERS_DIR, `${gifId}.png`);
+}
+
+/**
+ * Генерирует статичный постер (первый кадр GIF) в PNG.
+ * Вызывается после saveGif().
+ */
+async function generatePoster(gifId) {
+    const gifPath = getGifPath(gifId);
+    const posterPath = getPosterPath(gifId);
+
+    if (!fs.existsSync(gifPath)) return false;
+    if (fs.existsSync(posterPath)) return true; // уже есть
+
+    try {
+        await sharp(gifPath, { animated: false })
+            .png({ compressionLevel: 9 })
+            .toFile(posterPath);
+        return true;
+    } catch (error) {
+        console.error(`❌ Ошибка генерации постера для ${gifId}:`, error.message);
+        return false;
+    }
+}
 
 // Функция для получения системной категории
 function getSystemCategory() {
@@ -305,37 +336,46 @@ function saveGif(gifId, url) {
     return new Promise((resolve) => {
         const gifPath = getGifPath(gifId);
         console.log(`💾 Сохранение GIF: ${gifId} -> ${gifPath}`);
-        console.log(`📡 URL: ${url}`);
-        
+
+        const finish = async (ok) => {
+            if (ok) {
+                await generatePoster(gifId); // постор сразу
+            }
+            resolve(ok);
+        };
+
         if (url.startsWith('http')) {
             const axios = require('axios');
             axios.get(url, { responseType: 'arraybuffer' })
                 .then(response => {
                     fs.writeFileSync(gifPath, response.data);
                     console.log(`✅ GIF сохранен: ${gifId}`);
-                    resolve(true);
+                    finish(true);
                 })
                 .catch(error => {
                     console.error(`❌ Error downloading GIF ${gifId}:`, error.message);
-                    resolve(false);
+                    finish(false);
                 });
         } else if (url.startsWith('file://')) {
             const sourcePath = url.substring(7);
             fs.copyFileSync(sourcePath, gifPath);
-            resolve(true);
+            finish(true);
         } else {
             console.error(`❌ Неизвестный URL: ${url}`);
-            resolve(false);
+            finish(false);
         }
     });
 }
 
+// deleteGif — удаляем и постер
 function deleteGif(gifId) {
     try {
         const gifPath = getGifPath(gifId);
-        if (fs.existsSync(gifPath)) {
-            fs.unlinkSync(gifPath);
-        }
+        if (fs.existsSync(gifPath)) fs.unlinkSync(gifPath);
+
+        const posterPath = getPosterPath(gifId);
+        if (fs.existsSync(posterPath)) fs.unlinkSync(posterPath);
+
         return true;
     } catch (error) {
         console.error('Error deleting GIF:', error);
@@ -389,6 +429,8 @@ module.exports = {
     importWithFiles,
     mergeData,
     exportSelectedData,
+    getPosterPath,
+    generatePoster,
     // Новые функции
     getSystemCategory,
     isSystemCategory,

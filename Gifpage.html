@@ -1334,6 +1334,66 @@
             margin: 1.5em 0;
         }
 
+        /* ===== ЛЕНИВАЯ GIF-КАРТОЧКА ===== */
+        .gif-container {
+            position: relative;
+            overflow: hidden;
+        }
+
+        .gif-container .gif-poster {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+            transition: opacity 0.15s ease;
+        }
+
+        .gif-container .gif-animated {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.15s ease;
+            will-change: opacity;
+        }
+
+        /* Когда навели на карточку — показываем GIF, прячем постер */
+        .item-container:hover .gif-animated.loaded {
+            opacity: 1;
+        }
+
+        .item-container:hover .gif-poster {
+            opacity: 0;
+        }
+
+        /* Индикатор загрузки GIF (пока не подгрузился) */
+        .gif-container.loading::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* Плейсхолдер до попадания в viewport */
+        .gif-placeholder {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-muted);
+            font-size: 24px;
+            background: rgba(0, 0, 0, 0.25);
+            border-radius: 6px;
+            user-select: none;
+        }
+
     </style>
 </head>
 
@@ -1869,6 +1929,123 @@
             }
         };
 
+        // =========================================================================
+// ЛЕНИВАЯ ЗАГРУЗКА GIF
+// Постер грузится всегда, GIF — только при наведении (и только в viewport).
+// =========================================================================
+
+const MAX_ACTIVE_ANIMATIONS = 3;
+const activeAnimations = new Set();
+
+// Кэш путей, чтобы не дёргать IPC повторно
+const gifPathCache = new Map();
+const posterPathCache = new Map();
+
+async function resolveGifPaths(gifId) {
+    if (gifPathCache.has(gifId) && posterPathCache.has(gifId)) {
+        return {
+            gifPath: gifPathCache.get(gifId),
+            posterPath: posterPathCache.get(gifId)
+        };
+    }
+    const [gifPath, posterPath] = await Promise.all([
+        ipcRenderer.invoke('get-gif-path', gifId),
+        ipcRenderer.invoke('get-poster-path', gifId)
+    ]);
+    gifPathCache.set(gifId, gifPath);
+    posterPathCache.set(gifId, posterPath);
+    return { gifPath, posterPath };
+}
+
+/**
+ * Гидратирует контейнер: грузит постер, готовит скрытый <img> для GIF.
+ * Вызывается только когда контейнер попал в viewport (±200px).
+ */
+async function hydrateGifContainer(container, gifId, altText) {
+    console.log('🔄 hydrate start:', { gifId, altText });
+    if (container.dataset.hydrated === 'true') return;
+    container.dataset.hydrated = 'true';
+
+    const { gifPath, posterPath } = await resolveGifPaths(gifId);
+
+    if (!gifPath) {
+        container.innerHTML = '<div class="gif-placeholder">⚠️</div>';
+        return;
+    }
+
+    // Если постера нет — генерируем на лету (на случай старых данных)
+    let poster = posterPath;
+    if (!poster) {
+        await ipcRenderer.invoke('generate-poster', gifId);
+        poster = await ipcRenderer.invoke('get-poster-path', gifId);
+        posterPathCache.set(gifId, poster);
+    }
+
+    // Убираем плейсхолдер
+    container.innerHTML = '';
+
+    // Постер — всегда виден
+    const posterImg = document.createElement('img');
+    posterImg.className = 'gif-poster';
+    posterImg.alt = altText || 'GIF preview';
+    posterImg.loading = 'lazy';
+    posterImg.decoding = 'async';
+    // Если постера всё же нет — fallback на GIF (крайний случай)
+    posterImg.src = poster || gifPath;
+    container.appendChild(posterImg);
+
+    // Анимированный GIF — скрыт, src ставится только при hover
+    const animatedImg = document.createElement('img');
+    animatedImg.className = 'gif-animated';
+    animatedImg.alt = altText || 'GIF';
+    animatedImg.decoding = 'async';
+    animatedImg.dataset.src = gifPath;
+    container.appendChild(animatedImg);
+
+    // Hover-обработчики
+    const card = container.closest('.item-container') || container;
+
+    const onEnter = () => {
+        if (animatedImg.dataset.loaded === 'true') return;
+        if (activeAnimations.size >= MAX_ACTIVE_ANIMATIONS) return;
+        animatedImg.src = animatedImg.dataset.src;
+        animatedImg.dataset.loaded = 'true';
+        animatedImg.classList.add('loaded');
+        activeAnimations.add(animatedImg);
+    };
+
+    const onLeave = () => {
+        activeAnimations.delete(animatedImg);
+    };
+
+    card.addEventListener('mouseenter', onEnter, { passive: true });
+    card.addEventListener('mouseleave', onLeave, { passive: true });
+    card.addEventListener('touchstart', onEnter, { passive: true });
+}
+
+// IntersectionObserver: гидратируем, когда контейнер близко к viewport
+const gifHydrationObserver = new IntersectionObserver(
+    (entries) => {
+        entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+                const container = entry.target;
+                const gifId = container.dataset.gifId;
+                const altText = container.dataset.alt || '';
+                hydrateGifContainer(container, gifId, altText);
+                gifHydrationObserver.unobserve(container);
+            }
+        });
+    },
+    {
+        rootMargin: '200px 0px', // подгружаем заранее
+        threshold: 0.01
+    }
+);
+
+function registerLazyGif(container) {
+    gifHydrationObserver.observe(container);
+}
+
         // Функция для создания уведомления об обновлении контента
         function createContentUpdateNotification() {
             let container = document.getElementById('contentUpdateNotification');
@@ -2385,8 +2562,10 @@
                     actionsHtml = `
                         <div class="gif-controls">
                             <div class="gif-edit-container">
-                                <div class="gif-container" style="border-color: ${category.color};">
-                                    <img src="${gifPath || ''}" alt="GIF" id="gif-${categoryId}-${index}">
+                                <div class="gif-container" style="border-color: ${category.color};"
+                                    data-gif-id="${item.gifId}"
+                                    data-alt="${item.code}"
+                                    id="gif-container-${categoryId}-${index}">
                                 </div>
                             </div>
                             <div class="action-container">
@@ -2415,8 +2594,10 @@
                     actionsHtml = `
                         <div class="gif-controls">
                             <div class="gif-edit-container">
-                                <div class="gif-container" style="border-color: ${category.color}">
-                                    <img src="${gifPath || ''}" alt="GIF" id="gif-${categoryId}-${index}">
+                                <div class="gif-container" style="border-color: ${category.color};"
+                                    data-gif-id="${item.gifId}"
+                                    data-alt="${item.code}"
+                                    id="gif-container-${categoryId}-${index}">
                                 </div>
                                 <input type="text" class="gif-url-edit" id="gif-url-edit-${categoryId}-${index}" value="" placeholder="URL новой гифки">
                             </div>
@@ -2458,67 +2639,13 @@
                 `;
                 
                 gridContainer.appendChild(itemElement);
+                const gifContainer = itemElement.querySelector('.gif-container');
+                if (gifContainer) {
+                    registerLazyGif(gifContainer);
+}
             }
         }
 
-                // Генерация звезд
-        function createStars() {
-            const starsContainer = document.getElementById('stars');
-            if (!starsContainer) return;
-            
-            const starsCount = 200;
-
-            for (let i = 0; i < starsCount; i++) {
-                const star = document.createElement('div');
-                star.className = 'star';
-
-                const size = Math.random() * 2;
-                const x = Math.random() * 100;
-                const y = Math.random() * 100;
-                const duration = 2 + Math.random() * 3 + 's';
-                const delay = Math.random() * 5 + 's';
-
-                star.style.width = `${size}px`;
-                star.style.height = `${size}px`;
-                star.style.left = `${x}%`;
-                star.style.top = `${y}%`;
-                star.style.setProperty('--duration', duration);
-                star.style.animationDelay = delay;
-
-                starsContainer.appendChild(star);
-            }
-        }
-
-        // Генерация светящихся линий
-        function createGlowingLines() {
-            const background = document.querySelector('.space-bg');
-            if (!background) return;
-            
-            const linesCount = 15;
-
-            for (let i = 0; i < linesCount; i++) {
-                const line = document.createElement('div');
-                line.className = 'glowing-line';
-
-                const width = 50 + Math.random() * 150;
-                const height = 1 + Math.random() * 2;
-                const x = Math.random() * 100;
-                const y = Math.random() * 100;
-                const angle = -30 + Math.random() * 60;
-                const duration = 10 + Math.random() * 20 + 's';
-                const delay = Math.random() * 15 + 's';
-
-                line.style.width = `${width}px`;
-                line.style.height = `${height}px`;
-                line.style.left = `${x}%`;
-                line.style.top = `${y}%`;
-                line.style.transform = `rotate(${angle}deg)`;
-                line.style.animationDuration = duration;
-                line.style.animationDelay = delay;
-
-                background.appendChild(line);
-            }
-        }
 
         async function updateCategoryUI() {
             const categorySelector = document.getElementById('categorySelector');
@@ -4424,12 +4551,6 @@
 
         // Инициализация при загрузке страницы
         window.onload = async function () {
-            // Проверяем наличие функций перед вызовом
-            if (typeof createStars === 'function') {
-                createStars();
-            } else {
-                console.warn('createStars function not found');
-            }
             
             const initialData = await ipcRenderer.invoke('load-initial-data');
             if (initialData) {
@@ -4658,7 +4779,7 @@
             }
 
             // ===== НАСТРОЙКИ ГОРЯЧИХ КЛАВИШ =====
-            setupHotkeyInputs();
+            //setupHotkeyInputs(); 
             document.addEventListener('keydown', handleHotkeys);
             updateHotkeyHint();
             updatePinButton();
